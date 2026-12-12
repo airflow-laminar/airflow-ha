@@ -1,9 +1,10 @@
-from airflow_pydantic import ImportPath, PythonSensorArgs, Task
+from airflow_pydantic import Downtime, ImportPath, PythonSensorArgs, Task
 from pydantic import Field, field_validator
 
 from .common import (
     Endtime,
     FailTriggerKwargs,
+    MaxFailures,
     MaxRetrigger,
     PassTriggerKwargs,
     ReferenceDate,
@@ -33,6 +34,9 @@ class HighAvailabilityTaskArgs(PythonSensorArgs):
     endtime: Endtime | None = None
     maxretrigger: MaxRetrigger | None = 2
     reference_date: ReferenceDate = "data_interval_end"
+    maxfailures: MaxFailures | None = None
+    failurewindow: Runtime | None = None
+    downtime: list[Downtime] | None = None
 
 
 # Alias
