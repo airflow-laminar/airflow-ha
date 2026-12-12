@@ -191,6 +191,9 @@
     <a href="#limits-and-reference-dates">Limits and reference dates</a>
   </li>
   <li class="fd-toc-item" data-depth="2">
+    <a href="#failure-limits-and-downtime">Failure limits and downtime</a>
+  </li>
+  <li class="fd-toc-item" data-depth="2">
     <a href="#generated-tasks-and-branching">Generated tasks and branching</a>
   </li>
   <li class="fd-toc-item" data-depth="2">
@@ -281,6 +284,9 @@ A malformed return value becomes <code class="docutils literal notranslate"><spa
     endtime=None,
     maxretrigger=None,
     reference_date="data_interval_end",
+    maxfailures=None,
+    failurewindow=None,
+    downtime=None,
     **kwargs,
 )
 </pre></div>
@@ -314,6 +320,18 @@ The sensor’s trigger rule defaults to <code class="docutils literal notranslat
 <td><p><code class="docutils literal notranslate"><span class="pre">data_interval_end</span></code></p></td>
 <td><p>DagRun attribute: <code class="docutils literal notranslate"><span class="pre">start_date</span></code>, <code class="docutils literal notranslate"><span class="pre">logical_date</span></code>, or <code class="docutils literal notranslate"><span class="pre">data_interval_end</span></code>.</p></td>
 </tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">maxfailures</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
+<td><p>Positive integer; that many counted failures selects <code class="docutils literal notranslate"><span class="pre">FAIL/STOP</span></code> instead of retriggering.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">failurewindow</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
+<td><p>Integer seconds or <code class="docutils literal notranslate"><span class="pre">timedelta</span></code>; only failures this recent count. <code class="docutils literal notranslate"><span class="pre">None</span></code> counts the chain.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">downtime</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">airflow_pydantic.Downtime</span></code> windows; failures inside one are not counted.</p></td>
+</tr>
 </tbody>
 </table>
 <p><code class="docutils literal notranslate"><span class="pre">None</span></code>, zero, and negative <code class="docutils literal notranslate"><span class="pre">maxretrigger</span></code> values leave the retrigger count
@@ -325,6 +343,20 @@ configuration; subsequent retriggers preserve that timestamp. A supplied
 <code class="docutils literal notranslate"><span class="pre">&lt;task_id&gt;-referencedate</span></code> ISO datetime overrides the selected attribute.
 <code class="docutils literal notranslate"><span class="pre">endtime</span></code> is combined with the reference date’s calendar day in the DAG’s
 timezone. It is not a rolling cutoff on the current day.</p>
+</section>
+<section id="failure-limits-and-downtime">
+<h3>Failure limits and downtime<a class="headerlink" href="#failure-limits-and-downtime" title="Link to this heading">¶</a></h3>
+<p>The decide task counts each <code class="docutils literal notranslate"><span class="pre">FAIL/RETRIGGER</span></code> decision. It keeps the failure
+times, newer than <code class="docutils literal notranslate"><span class="pre">failurewindow</span></code>, in <code class="docutils literal notranslate"><span class="pre">&lt;task_id&gt;-failures</span></code> in the next run’s
+configuration; healthy retriggers carry the list forward. When a failure brings
+the count to <code class="docutils literal notranslate"><span class="pre">maxfailures</span></code>, the decide task selects <code class="docutils literal notranslate"><span class="pre">stop_fail</span></code>, so the run fails
+once and does not retrigger. <code class="docutils literal notranslate"><span class="pre">&lt;task_id&gt;-force-run</span></code> and
+<code class="docutils literal notranslate"><span class="pre">dag_run.conf[&quot;airflow_ha_force_run&quot;]</span></code> bypass the limit.</p>
+<p>A failure while any <code class="docutils literal notranslate"><span class="pre">downtime</span></code> window is active is not counted. The decide task
+also pushes an XCom with key <code class="docutils literal notranslate"><span class="pre">airflow_priority_suppress</span></code>
+(<code class="docutils literal notranslate"><span class="pre">airflow_ha.SUPPRESS_ALERT_XCOM_KEY</span></code>), whose value records the reason and the
+window end. airflow-priority skips alerts for a failed run that has this XCom.
+The run still follows the failure branch and retriggers.</p>
 </section>
 <section id="generated-tasks-and-branching">
 <h3>Generated tasks and branching<a class="headerlink" href="#generated-tasks-and-branching" title="Link to this heading">¶</a></h3>
@@ -548,6 +580,9 @@ instantiated or rendered; omitted limits use the native operator’s defaults.</
   </li>
   <li class="fd-toc-item" data-depth="2">
     <a href="#limits-and-reference-dates">Limits and reference dates</a>
+  </li>
+  <li class="fd-toc-item" data-depth="2">
+    <a href="#failure-limits-and-downtime">Failure limits and downtime</a>
   </li>
   <li class="fd-toc-item" data-depth="2">
     <a href="#generated-tasks-and-branching">Generated tasks and branching</a>

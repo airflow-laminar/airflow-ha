@@ -594,12 +594,13 @@ window.runMermaid = runMermaid;</script>
 </nav>
       <div class="fd-prose">
   <h1>Source code for airflow_ha.task</h1><div class="highlight"><pre>
-<span></span><span class="kn">from</span><span class="w"> </span><span class="nn">airflow_pydantic</span><span class="w"> </span><span class="kn">import</span> <span class="n">ImportPath</span><span class="p">,</span> <span class="n">PythonSensorArgs</span><span class="p">,</span> <span class="n">Task</span>
+<span></span><span class="kn">from</span><span class="w"> </span><span class="nn">airflow_pydantic</span><span class="w"> </span><span class="kn">import</span> <span class="n">Downtime</span><span class="p">,</span> <span class="n">ImportPath</span><span class="p">,</span> <span class="n">PythonSensorArgs</span><span class="p">,</span> <span class="n">Task</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">pydantic</span><span class="w"> </span><span class="kn">import</span> <span class="n">Field</span><span class="p">,</span> <span class="n">field_validator</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">.common</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">Endtime</span><span class="p">,</span>
     <span class="n">FailTriggerKwargs</span><span class="p">,</span>
+    <span class="n">MaxFailures</span><span class="p">,</span>
     <span class="n">MaxRetrigger</span><span class="p">,</span>
     <span class="n">PassTriggerKwargs</span><span class="p">,</span>
     <span class="n">ReferenceDate</span><span class="p">,</span>
@@ -630,7 +631,10 @@ window.runMermaid = runMermaid;</script>
     <span class="n">runtime</span><span class="p">:</span> <span class="n">Runtime</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="mi">120</span>
     <span class="n">endtime</span><span class="p">:</span> <span class="n">Endtime</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
     <span class="n">maxretrigger</span><span class="p">:</span> <span class="n">MaxRetrigger</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="mi">2</span>
-    <span class="n">reference_date</span><span class="p">:</span> <span class="n">ReferenceDate</span> <span class="o">=</span> <span class="s2">"data_interval_end"</span></div>
+    <span class="n">reference_date</span><span class="p">:</span> <span class="n">ReferenceDate</span> <span class="o">=</span> <span class="s2">"data_interval_end"</span>
+    <span class="n">maxfailures</span><span class="p">:</span> <span class="n">MaxFailures</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="n">failurewindow</span><span class="p">:</span> <span class="n">Runtime</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="n">downtime</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="n">Downtime</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span></div>
 
 
 

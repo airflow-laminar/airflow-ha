@@ -208,7 +208,9 @@
 <p><code class="docutils literal notranslate"><span class="pre">HighAvailabilityOperator</span></code> runs a Python check returning <code class="docutils literal notranslate"><span class="pre">(Result,</span> <span class="pre">Action)</span></code>.
 Health and recovery are separate: a failed result can retrigger the DAG while
 its current run follows a failure branch. Time limits stop monitoring, and
-<code class="docutils literal notranslate"><span class="pre">maxretrigger</span></code> bounds recovery attempts while preserving the health result.</p>
+<code class="docutils literal notranslate"><span class="pre">maxretrigger</span></code> bounds recovery attempts while preserving the health result.
+<code class="docutils literal notranslate"><span class="pre">maxfailures</span></code> stops a chain after repeated failures within <code class="docutils literal notranslate"><span class="pre">failurewindow</span></code>, and
+failures during a host’s <code class="docutils literal notranslate"><span class="pre">downtime</span></code> windows neither count nor alert.</p>
 <section id="documentation">
 <h2>Documentation<a class="headerlink" href="#documentation" title="Link to this heading">¶</a></h2>
 <ul class="simple">

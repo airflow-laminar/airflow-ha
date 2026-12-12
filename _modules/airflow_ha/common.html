@@ -600,10 +600,12 @@ window.runMermaid = runMermaid;</script>
 <span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Any</span><span class="p">,</span> <span class="n">Literal</span>
 
 <span class="n">__all__</span> <span class="o">=</span> <span class="p">(</span>
+    <span class="s2">"SUPPRESS_ALERT_XCOM_KEY"</span><span class="p">,</span>
     <span class="s2">"Action"</span><span class="p">,</span>
     <span class="s2">"CheckResult"</span><span class="p">,</span>
     <span class="s2">"Endtime"</span><span class="p">,</span>
     <span class="s2">"FailTriggerKwargs"</span><span class="p">,</span>
+    <span class="s2">"MaxFailures"</span><span class="p">,</span>
     <span class="s2">"MaxRetrigger"</span><span class="p">,</span>
     <span class="s2">"PassTriggerKwargs"</span><span class="p">,</span>
     <span class="s2">"PythonCallable"</span><span class="p">,</span>
@@ -638,6 +640,10 @@ window.runMermaid = runMermaid;</script>
 <span class="n">Runtime</span> <span class="o">=</span> <span class="nb">int</span> <span class="o">|</span> <span class="n">timedelta</span>
 <span class="n">Endtime</span> <span class="o">=</span> <span class="nb">str</span> <span class="o">|</span> <span class="n">time</span>
 <span class="n">MaxRetrigger</span> <span class="o">=</span> <span class="nb">int</span>
+<span class="n">MaxFailures</span> <span class="o">=</span> <span class="nb">int</span>
+
+<span class="c1">#: XCom key that marks a failed DAG run as expected so airflow-priority skips its alerts.</span>
+<span class="n">SUPPRESS_ALERT_XCOM_KEY</span> <span class="o">=</span> <span class="s2">"airflow_priority_suppress"</span>
 <span class="n">ReferenceDate</span> <span class="o">=</span> <span class="n">Literal</span><span class="p">[</span><span class="s2">"start_date"</span><span class="p">,</span> <span class="s2">"logical_date"</span><span class="p">,</span> <span class="s2">"data_interval_end"</span><span class="p">]</span>
 </pre></div>
 

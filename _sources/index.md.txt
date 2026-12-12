@@ -34,6 +34,8 @@ Monitor health with Apache Airflow and branch to stop or retrigger a DAG.
 Health and recovery are separate: a failed result can retrigger the DAG while
 its current run follows a failure branch. Time limits stop monitoring, and
 `maxretrigger` bounds recovery attempts while preserving the health result.
+`maxfailures` stops a chain after repeated failures within `failurewindow`, and
+failures during a host's `downtime` windows neither count nor alert.
 
 ## Documentation
 
