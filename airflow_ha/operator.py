@@ -1,9 +1,10 @@
-from collections.abc import Callable
+import json
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, time, timedelta
 from logging import getLogger
 from typing import TYPE_CHECKING, Any, cast
 
-from airflow_pydantic import fail, pass_
+from airflow_pydantic import Downtime, current_downtime, fail, pass_
 from airflow_pydantic.airflow import Param
 
 if TYPE_CHECKING:
@@ -14,10 +15,12 @@ else:
     from airflow_pydantic.airflow import BranchPythonOperator, PythonOperator, PythonSensor, TriggerDagRunOperator
 
 from .common import (
+    SUPPRESS_ALERT_XCOM_KEY,
     Action,
     CheckResult,
     Endtime,
     FailTriggerKwargs,
+    MaxFailures,
     MaxRetrigger,
     PassTriggerKwargs,
     PythonCallable,
@@ -53,6 +56,9 @@ class HighAvailabilitySensor(PythonSensor):
     _endtime: Endtime | None = None
     _maxretrigger: MaxRetrigger | None = None
     _reference_date: str | None = None
+    _maxfailures: MaxFailures | None = None
+    _failurewindow: timedelta | None = None
+    _downtime: list[Downtime] | None = None
 
     def __init__(
         self,
@@ -64,6 +70,9 @@ class HighAvailabilitySensor(PythonSensor):
         endtime: Endtime | None = None,
         maxretrigger: MaxRetrigger | None = None,
         reference_date: ReferenceDate = "data_interval_end",
+        maxfailures: MaxFailures | None = None,
+        failurewindow: Runtime | None = None,
+        downtime: Sequence[Downtime] | None = None,
         **kwargs,
     ) -> None:
         """Run a health check and branch to stop or retrigger the DAG.
@@ -75,12 +84,21 @@ class HighAvailabilitySensor(PythonSensor):
 
         Runtime and endtime limits select PASS/STOP. Exhausting maxretrigger
         selects STOP while preserving the last health result.
+
+        maxfailures selects FAIL/STOP instead of retriggering once that many
+        failures occur within failurewindow (seconds or timedelta; the whole
+        chain when unset). Failures during a downtime window are not counted,
+        and the decide task pushes SUPPRESS_ALERT_XCOM_KEY so airflow-priority
+        skips alerts for the run.
         """
         # These options control the behavior of the sensor
         self._runtime = timedelta(seconds=runtime) if isinstance(runtime, int) else runtime
         self._endtime = time.fromisoformat(endtime) if isinstance(endtime, str) else endtime
         self._maxretrigger = maxretrigger or None
         self._reference_date = reference_date or "data_interval_end"
+        self._maxfailures = maxfailures or None
+        self._failurewindow = timedelta(seconds=failurewindow) if isinstance(failurewindow, int) else failurewindow
+        self._downtime = list(downtime or []) or None
 
         # These are kwarsg to pass to the trigger operators
         self._pass_trigger_kwargs = pass_trigger_kwargs or {}
@@ -158,6 +176,7 @@ class HighAvailabilitySensor(PythonSensor):
         # Update the retrigger counts in trigger kwargs
         retrigger_count_conf = f'''{{{{ (dag_run.conf.get("{self.task_id}-retrigger", 0)|int) + 1 }}}}'''
         referencedate_conf = f'''{{{{ dag_run.conf.get("{self.task_id}-referencedate", dag_run.start_date.isoformat()) }}}}'''
+        failures_conf = f'''{{{{ (ti.xcom_pull(task_ids="{self.task_id}-decide", key="{self.task_id}-failures") or []) | tojson }}}}'''
         if isinstance(self._pass_trigger_kwargs_conf, dict):
             self._pass_trigger_kwargs_conf[f"{self.task_id}-retrigger"] = retrigger_count_conf
             self._pass_trigger_kwargs_conf[f"{self.task_id}-referencedate"] = referencedate_conf
@@ -168,6 +187,11 @@ class HighAvailabilitySensor(PythonSensor):
             self._pass_trigger_kwargs_conf = (
                 self._pass_trigger_kwargs_conf.strip()[:-1] + f', "{self.task_id}-referencedate": "{referencedate_conf}" }}'
             )
+        if self._maxfailures:
+            if isinstance(self._pass_trigger_kwargs_conf, dict):
+                self._pass_trigger_kwargs_conf[f"{self.task_id}-failures"] = failures_conf
+            else:
+                self._pass_trigger_kwargs_conf = self._pass_trigger_kwargs_conf.strip()[:-1] + f', "{self.task_id}-failures": {failures_conf} }}'
         if isinstance(self._fail_trigger_kwargs_conf, dict):
             self._fail_trigger_kwargs_conf[f"{self.task_id}-retrigger"] = retrigger_count_conf
             self._fail_trigger_kwargs_conf[f"{self.task_id}-referencedate"] = referencedate_conf
@@ -178,6 +202,11 @@ class HighAvailabilitySensor(PythonSensor):
             self._fail_trigger_kwargs_conf = (
                 self._fail_trigger_kwargs_conf.strip()[:-1] + f', "{self.task_id}-referencedate": "{referencedate_conf}" }}'
             )
+        if self._maxfailures:
+            if isinstance(self._fail_trigger_kwargs_conf, dict):
+                self._fail_trigger_kwargs_conf[f"{self.task_id}-failures"] = failures_conf
+            else:
+                self._fail_trigger_kwargs_conf = self._fail_trigger_kwargs_conf.strip()[:-1] + f', "{self.task_id}-failures": {failures_conf} }}'
 
         # Create the retrigger pass/fail operators
         self._retrigger_fail = TriggerDagRunOperator(
@@ -204,7 +233,13 @@ class HighAvailabilitySensor(PythonSensor):
         }
 
         choose_branch = lambda task_id=self.task_id, branch_choices=branch_choices, **kwargs: _choose_branch(
-            task_id=task_id, branch_choices=branch_choices, check_end_conditions=self._check_end_conditions, **kwargs
+            task_id=task_id,
+            branch_choices=branch_choices,
+            check_end_conditions=self._check_end_conditions,
+            maxfailures=self._maxfailures,
+            failurewindow=self._failurewindow,
+            downtime=self._downtime,
+            **kwargs,
         )
 
         decide_task_args: dict[str, Any] = {
@@ -348,7 +383,34 @@ def _callable_wrapper(python_callable, check_end_conditions, **kwargs):
     return ret[1] != Action.CONTINUE
 
 
-def _choose_branch(branch_choices, task_id, check_end_conditions, **kwargs):
+def _limit_failures(task_id, result, action, maxfailures, failurewindow, downtime, **kwargs):
+    """Apply the downtime and failure-budget rules to a decision; return the possibly updated action."""
+    task_instance = kwargs["task_instance"]
+    now = datetime.now(tz=UTC)
+    window = current_downtime(downtime or [], now) if result == Result.FAIL else None
+    if window is not None:
+        _log.info(f"{task_id} failed during downtime until {window[1].isoformat()}, not counting it or alerting")
+        task_instance.xcom_push(key=SUPPRESS_ALERT_XCOM_KEY, value={"reason": "downtime", "until": window[1].isoformat()})
+    if not maxfailures:
+        return action
+
+    failures = kwargs["dag_run"].conf.get(f"{task_id}-failures", [])
+    if isinstance(failures, str):
+        failures = json.loads(failures or "[]")
+    failures = [datetime.fromisoformat(value).astimezone(UTC) for value in failures]
+    if failurewindow is not None:
+        failures = [value for value in failures if now - value <= failurewindow]
+    forced = kwargs["dag_run"].conf.get("airflow_ha_force_run", False) or kwargs["params"].get(f"{task_id}-force-run", False)
+    if result == Result.FAIL and action == Action.RETRIGGER and window is None:
+        failures.append(now)
+        if len(failures) >= maxfailures and not forced:
+            _log.info(f"{task_id} failed {len(failures)} times, reaching maxfailures {maxfailures}; stopping")
+            action = Action.STOP
+    task_instance.xcom_push(key=f"{task_id}-failures", value=[value.isoformat() for value in failures])
+    return action
+
+
+def _choose_branch(branch_choices, task_id, check_end_conditions, maxfailures=None, failurewindow=None, downtime=None, **kwargs):
     # Grab the task instance
     task_instance = kwargs["task_instance"]
 
@@ -377,6 +439,8 @@ def _choose_branch(branch_choices, task_id, check_end_conditions, **kwargs):
         action = Action.STOP
     elif action == Action.CONTINUE:
         action = Action.RETRIGGER
+    if maxfailures or downtime:
+        action = _limit_failures(task_id, result, action, maxfailures, failurewindow, downtime, **kwargs)
     ret = branch_choices[(result, action)]
     _log.info(f"Sensor returned {result.name}, {action.name}, branching to {ret}")
     return ret

@@ -40,6 +40,9 @@ HighAvailabilityOperator(
     endtime=None,
     maxretrigger=None,
     reference_date="data_interval_end",
+    maxfailures=None,
+    failurewindow=None,
+    downtime=None,
     **kwargs,
 )
 ```
@@ -50,12 +53,15 @@ The sensor's trigger rule defaults to `none_failed`.
 
 ### Limits and reference dates
 
-| Argument         | Default             | Accepted values and behavior                                                             |
-| ---------------- | ------------------- | ---------------------------------------------------------------------------------------- |
-| `runtime`        | `None`              | Integer seconds or `timedelta`; elapsed time greater than the limit selects `PASS/STOP`. |
-| `endtime`        | `None`              | ISO time string or `datetime.time`; reaching the cutoff selects `PASS/STOP`.             |
-| `maxretrigger`   | `None`              | Positive integer; reaching the count changes the action to `STOP`, preserving health.    |
-| `reference_date` | `data_interval_end` | DagRun attribute: `start_date`, `logical_date`, or `data_interval_end`.                  |
+| Argument         | Default             | Accepted values and behavior                                                              |
+| ---------------- | ------------------- | ----------------------------------------------------------------------------------------- |
+| `runtime`        | `None`              | Integer seconds or `timedelta`; elapsed time greater than the limit selects `PASS/STOP`.  |
+| `endtime`        | `None`              | ISO time string or `datetime.time`; reaching the cutoff selects `PASS/STOP`.              |
+| `maxretrigger`   | `None`              | Positive integer; reaching the count changes the action to `STOP`, preserving health.     |
+| `reference_date` | `data_interval_end` | DagRun attribute: `start_date`, `logical_date`, or `data_interval_end`.                   |
+| `maxfailures`    | `None`              | Positive integer; that many counted failures selects `FAIL/STOP` instead of retriggering. |
+| `failurewindow`  | `None`              | Integer seconds or `timedelta`; only failures this recent count. `None` counts the chain. |
+| `downtime`       | `None`              | `airflow_pydantic.Downtime` windows; failures inside one are not counted.                 |
 
 `None`, zero, and negative `maxretrigger` values leave the retrigger count
 unbounded. Limits are evaluated in order: runtime, endtime, then retrigger
@@ -67,6 +73,21 @@ configuration; subsequent retriggers preserve that timestamp. A supplied
 `<task_id>-referencedate` ISO datetime overrides the selected attribute.
 `endtime` is combined with the reference date's calendar day in the DAG's
 timezone. It is not a rolling cutoff on the current day.
+
+### Failure limits and downtime
+
+The decide task counts each `FAIL/RETRIGGER` decision. It keeps the failure
+times, newer than `failurewindow`, in `<task_id>-failures` in the next run's
+configuration; healthy retriggers carry the list forward. When a failure brings
+the count to `maxfailures`, the decide task selects `stop_fail`, so the run fails
+once and does not retrigger. `<task_id>-force-run` and
+`dag_run.conf["airflow_ha_force_run"]` bypass the limit.
+
+A failure while any `downtime` window is active is not counted. The decide task
+also pushes an XCom with key `airflow_priority_suppress`
+(`airflow_ha.SUPPRESS_ALERT_XCOM_KEY`), whose value records the reason and the
+window end. airflow-priority skips alerts for a failed run that has this XCom.
+The run still follows the failure branch and retriggers.
 
 ### Generated tasks and branching
 

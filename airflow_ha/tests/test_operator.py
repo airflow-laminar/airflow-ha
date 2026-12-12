@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime, time, timedelta
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
@@ -7,7 +8,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from jinja2.sandbox import SandboxedEnvironment
 
-from airflow_ha import Action, HighAvailabilityOperator, Result
+from airflow_ha import SUPPRESS_ALERT_XCOM_KEY, Action, HighAvailabilityOperator, Result
 from airflow_ha.operator import _callable_wrapper, _choose_branch
 
 if TYPE_CHECKING:
@@ -501,3 +502,91 @@ class TestHighAvailabilityOperator:
             )
             == "stop-fail"
         )
+
+
+class TestFailureBudget:
+    @staticmethod
+    def _decide(sensor, conf, result=Result.FAIL, params=None):
+        """Run the decide step for one DAG run and return (branch, pushed xcoms, conf rendered for the next run)."""
+        task_instance = MagicMock()
+        values: dict[str, Any] = {"return_value": (result, Action.RETRIGGER)}
+        task_instance.xcom_push.side_effect = lambda key, value: values.update({key: value})
+        task_instance.xcom_pull.side_effect = lambda key, task_ids: values.get(key)
+        dag_run = SimpleNamespace(conf=conf, start_date=datetime.now(tz=UTC), data_interval_end=datetime.now(tz=UTC))
+        context = {"task_instance": task_instance, "ti": task_instance, "dag_run": dag_run, "params": params or {}}
+        branch = sensor.decide_task.python_callable(**context)
+        trigger = sensor.retrigger_pass if branch == sensor.retrigger_pass.task_id else sensor.retrigger_fail
+        environment = SandboxedEnvironment()
+        environment.filters["tojson"] = json.dumps
+        render_context = {"dag_run": dag_run, "ti": SimpleNamespace(xcom_pull=lambda task_ids=None, key=None: values.get(key))}
+        following = {key: environment.from_string(value).render(render_context) for key, value in trigger.conf.items()}
+        return branch, values, following
+
+    @staticmethod
+    def _sensor(operator, task_id="budget", **kwargs):
+        return HighAvailabilityOperator(task_id=task_id, dag=operator.dag, python_callable=lambda **_: (Result.FAIL, Action.RETRIGGER), **kwargs)
+
+    def test_chain_stops_when_failures_reach_the_limit(self, operator):
+        sensor = self._sensor(operator, maxfailures=3, failurewindow=3600)
+        branch, _, conf = self._decide(sensor, {})
+        assert branch == sensor.retrigger_fail.task_id
+        assert len(json.loads(conf["budget-failures"])) == 1
+        branch, _, conf = self._decide(sensor, conf)
+        assert branch == sensor.retrigger_fail.task_id
+        branch, values, _ = self._decide(sensor, conf)
+        assert branch == sensor.stop_fail.task_id
+        assert len(values["budget-failures"]) == 3
+
+    def test_failures_older_than_the_window_are_dropped(self, operator):
+        sensor = self._sensor(operator, maxfailures=2, failurewindow=timedelta(minutes=10))
+        stale = (datetime.now(tz=UTC) - timedelta(minutes=11)).isoformat()
+        branch, values, _ = self._decide(sensor, {"budget-failures": json.dumps([stale, stale])})
+        assert branch == sensor.retrigger_fail.task_id
+        assert len(values["budget-failures"]) == 1
+
+    def test_healthy_retriggers_carry_failures_forward(self, operator):
+        sensor = self._sensor(operator, maxfailures=2)
+        _, _, conf = self._decide(sensor, {})
+        branch, _, conf = self._decide(sensor, conf, result=Result.PASS)
+        assert branch == sensor.retrigger_pass.task_id
+        assert len(json.loads(conf["budget-failures"])) == 1
+        assert self._decide(sensor, conf)[0] == sensor.stop_fail.task_id
+
+    def test_force_run_ignores_the_limit(self, operator):
+        sensor = self._sensor(operator, maxfailures=1)
+        assert self._decide(sensor, {})[0] == sensor.stop_fail.task_id
+        assert self._decide(sensor, {}, params={"budget-force-run": True})[0] == sensor.retrigger_fail.task_id
+
+    def test_failures_during_downtime_are_not_counted_and_suppress_alerts(self, operator):
+        from airflow_pydantic import Downtime
+
+        always = Downtime(cron="* * * * *", duration=timedelta(hours=1))
+        sensor = self._sensor(operator, maxfailures=1, downtime=[always])
+        branch, values, conf = self._decide(sensor, {})
+        assert branch == sensor.retrigger_fail.task_id
+        assert values["budget-failures"] == []
+        assert values[SUPPRESS_ALERT_XCOM_KEY]["reason"] == "downtime"
+        assert json.loads(conf["budget-failures"]) == []
+        assert SUPPRESS_ALERT_XCOM_KEY not in self._decide(sensor, {}, result=Result.PASS)[1]
+
+    def test_downtime_without_a_limit_only_suppresses(self, operator):
+        from airflow_pydantic import Downtime
+
+        never = Downtime(cron="0 0 1 1 *", duration=timedelta(minutes=1))
+        always = Downtime(cron="* * * * *", duration=timedelta(hours=1))
+        sensor = self._sensor(operator, task_id="quiet", downtime=[never, always])
+        branch, values, conf = self._decide(sensor, {})
+        assert branch == sensor.retrigger_fail.task_id
+        assert SUPPRESS_ALERT_XCOM_KEY in values
+        assert "quiet-failures" not in conf
+        assert SUPPRESS_ALERT_XCOM_KEY not in self._decide(self._sensor(operator, task_id="loud", downtime=[never]), {})[1]
+
+    def test_json_string_conf_carries_failures(self, operator):
+        sensor = self._sensor(operator, maxfailures=2, fail_trigger_kwargs={"conf": '{"extra": 1}'})
+        task_instance = SimpleNamespace(xcom_pull=lambda task_ids=None, key=None: ["2026-12-12T00:00:00+00:00"])
+        context = {"dag_run": SimpleNamespace(conf={}, start_date=datetime(2026, 12, 12, tzinfo=UTC)), "ti": task_instance}
+        environment = SandboxedEnvironment()
+        environment.filters["tojson"] = json.dumps
+        rendered = json.loads(environment.from_string(sensor.retrigger_fail.conf).render(context))
+        assert rendered["extra"] == 1
+        assert rendered["budget-failures"] == ["2026-12-12T00:00:00+00:00"]
